@@ -25,40 +25,34 @@ class MacroApp:
         self.root.title("마우스·키보드 매크로 녹화기")
         self.root.geometry("560x500")
         self.root.minsize(500, 440)
-
         self.events = []
         self.recording = False
         self.playing = False
         self.stop_event = threading.Event()
         self.start_time = 0.0
         self.last_move_time = 0.0
+        self.held_keys = set()
         self.mouse_listener = None
         self.keyboard_listener = None
-        self.play_thread = None
-
         self.status = tk.StringVar(value="대기 중")
         self.count = tk.StringVar(value="녹화된 동작: 0개")
         self.repeat = tk.StringVar(value="1")
         self.speed = tk.StringVar(value="1.0")
-
         self._build_ui()
         self._start_listeners()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
     def _build_ui(self):
-        pad = {"padx": 12, "pady": 6}
         tk.Label(self.root, text="마우스·키보드 매크로 녹화기",
                  font=("맑은 고딕", 16, "bold")).pack(pady=(14, 4))
         tk.Label(self.root, text="마우스 이동·클릭·스크롤과 키보드 입력을 녹화하고 재생합니다.",
                  font=("맑은 고딕", 9)).pack(pady=(0, 10))
-
         status_box = tk.Frame(self.root, bd=1, relief="groove")
         status_box.pack(fill="x", padx=14, pady=6)
         tk.Label(status_box, text="상태:", font=("맑은 고딕", 10, "bold")).pack(side="left", padx=10, pady=9)
         tk.Label(status_box, textvariable=self.status, fg="#176b36",
                  font=("맑은 고딕", 10, "bold")).pack(side="left")
         tk.Label(status_box, textvariable=self.count).pack(side="right", padx=10)
-
         buttons = tk.Frame(self.root)
         buttons.pack(pady=12)
         self.record_btn = tk.Button(buttons, text="● 녹화 시작 (F8)", width=18,
@@ -70,27 +64,24 @@ class MacroApp:
                   command=self.stop).grid(row=1, column=0, padx=5, pady=5)
         tk.Button(buttons, text="초기화", width=18, height=2,
                   command=self.clear).grid(row=1, column=1, padx=5, pady=5)
-
         settings = tk.LabelFrame(self.root, text="재생 설정", padx=10, pady=8)
         settings.pack(fill="x", padx=14, pady=6)
         tk.Label(settings, text="반복 횟수 (0 = 무한):").grid(row=0, column=0, sticky="w", padx=4, pady=4)
         tk.Entry(settings, textvariable=self.repeat, width=8).grid(row=0, column=1, sticky="w")
         tk.Label(settings, text="재생 속도 배수:").grid(row=0, column=2, sticky="w", padx=(18, 4))
         tk.Entry(settings, textvariable=self.speed, width=8).grid(row=0, column=3, sticky="w")
-
         files = tk.Frame(self.root)
         files.pack(pady=10)
         tk.Button(files, text="매크로 저장", width=18, command=self.save).grid(row=0, column=0, padx=5)
         tk.Button(files, text="매크로 불러오기", width=18, command=self.load).grid(row=0, column=1, padx=5)
-
         help_text = (
             "사용 방법\n"
-            "1) 녹화 시작을 누르거나 F8을 눌러 녹화합니다.\n"
+            "1) 녹화 시작 버튼 또는 F8로 녹화합니다.\n"
             "2) 원하는 마우스·키보드 동작을 수행합니다.\n"
-            "3) 녹화 종료(F8)를 누른 뒤 재생(F9)을 누릅니다.\n"
-            "4) 재생 중 F10 또는 정지 버튼으로 즉시 중단할 수 있습니다.\n\n"
-            "※ F8/F9/F10 키 자체는 녹화되지 않습니다. 관리자 권한이 필요한 앱에서는\n"
-            "   이 프로그램도 관리자 권한으로 실행해야 입력이 전달될 수 있습니다."
+            "3) F8로 녹화를 종료한 뒤 재생 버튼 또는 F9를 누릅니다.\n"
+            "4) F10 또는 정지 버튼으로 재생을 중단합니다.\n\n"
+            "※ F8/F9/F10은 매크로에 기록되지 않습니다.\n"
+            "※ 일부 게임/관리자 권한 앱은 관리자 권한 실행이 필요할 수 있습니다."
         )
         tk.Label(self.root, text=help_text, justify="left", anchor="w",
                  font=("맑은 고딕", 9), fg="#444").pack(fill="x", padx=18, pady=6)
@@ -111,7 +102,6 @@ class MacroApp:
 
     def on_move(self, x, y):
         now = time.perf_counter()
-        # 지나치게 많은 마우스 이동 이벤트가 쌓이지 않도록 약 30ms 간격으로 저장
         if now - self.last_move_time >= 0.03:
             self.last_move_time = now
             self.add_event({"type": "move", "x": x, "y": y})
@@ -125,6 +115,14 @@ class MacroApp:
 
     def on_key_press(self, key):
         if isinstance(key, Key) and key.name in HOTKEYS:
+            if key.name not in self.held_keys:
+                self.held_keys.add(key.name)
+                if key.name == "f8":
+                    self.root.after(0, self.toggle_record)
+                elif key.name == "f9":
+                    self.root.after(0, self.play)
+                elif key.name == "f10":
+                    self.root.after(0, self.stop)
             return
         data = key_to_data(key)
         if data:
@@ -132,6 +130,7 @@ class MacroApp:
 
     def on_key_release(self, key):
         if isinstance(key, Key) and key.name in HOTKEYS:
+            self.held_keys.discard(key.name)
             return
         data = key_to_data(key)
         if data:
@@ -176,9 +175,7 @@ class MacroApp:
         self.playing = True
         self.stop_event.clear()
         self.status.set("▶ 재생 중")
-        self.play_thread = threading.Thread(target=self._play_worker,
-                                            args=(repeats, speed), daemon=True)
-        self.play_thread.start()
+        threading.Thread(target=self._play_worker, args=(repeats, speed), daemon=True).start()
 
     def _play_worker(self, repeats, speed):
         m = mouse.Controller()
@@ -283,7 +280,7 @@ class MacroApp:
 
 def main():
     root = tk.Tk()
-    app = MacroApp(root)
+    MacroApp(root)
     root.mainloop()
 
 if __name__ == "__main__":
